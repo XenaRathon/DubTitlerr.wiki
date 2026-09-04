@@ -83,34 +83,34 @@ Per **show** rather than per episode: `.lastrun.json` and the glossary's
 
 ### Transcription
 
-| Var                                  | Default          | Meaning                                             |
-| ------------------------------------ | ---------------- | --------------------------------------------------- |
-| `WHISPER_MODEL`                      | `large-v3-turbo` | Whisper model                                       |
-| `COMPUTE_TYPE`                       | `int8`           | Precision. `float16` for maximum quality            |
-| `WHISPER_BEAM_SIZE`                  | `7`              | Beam width                                          |
-| `REQUIRE_ENG`                        | `1`              | Skip episodes with no English audio track           |
-| `SKIP_IF_SRT`                        | `1`              | Skip an episode that already has a dubtitle sidecar |
-| `SHOW_NAME`                          | _(empty)_        | Override the show name derived from the path        |
-| `GLOSSARY_FILE`                      | _(empty)_        | Override the glossary resolved from the show        |
-| `FFMPEG_TIMEOUT` / `FFPROBE_TIMEOUT` | `600` / `60`     | Seconds                                             |
+| Var                                  | Default          | Meaning                                                                                        |
+| ------------------------------------ | ---------------- | ---------------------------------------------------------------------------------------------- |
+| `WHISPER_MODEL`                      | `large-v3-turbo` | Whisper model. `large-v3` scores higher; see [Choosing an ASR model](Choosing-an-ASR-Model.md) |
+| `COMPUTE_TYPE`                       | `int8`           | Precision. On Pascal cards `float16` does not load at all — this is not a quality knob there   |
+| `WHISPER_BEAM_SIZE`                  | `7`              | Beam width                                                                                     |
+| `REQUIRE_ENG`                        | `1`              | Skip episodes with no English audio track                                                      |
+| `SKIP_IF_SRT`                        | `1`              | Skip an episode that already has a dubtitle sidecar                                            |
+| `SHOW_NAME`                          | _(empty)_        | Override the show name derived from the path                                                   |
+| `GLOSSARY_FILE`                      | _(empty)_        | Override the glossary resolved from the show                                                   |
+| `FFMPEG_TIMEOUT` / `FFPROBE_TIMEOUT` | `600` / `60`     | Seconds                                                                                        |
 
 ### Repair
 
-| Var                                | Default                                     | Meaning                                               |
-| ---------------------------------- | ------------------------------------------- | ----------------------------------------------------- |
-| `REPAIR_MODEL`                     | `nanbeige4.2-3b`                            | Repair model                                          |
-| `REPAIR_BACKEND`                   | `llamacpp`                                  | `llamacpp` or `ollama`                                |
-| `REPAIR_LLAMACPP_URL`              | `http://127.0.0.1:8090/v1/chat/completions` | llama.cpp chat endpoint                               |
-| `OLLAMA_URL`                       | `http://127.0.0.1:11434/api/generate`       | Ollama endpoint                                       |
-| `REPAIR_MODEL_SECONDARY`           | _(same as primary)_                         | Second-opinion model for name changes                 |
-| `REPAIR_UNANCHORED`                | _(unset — closed)_                          | Global override; prefer the per-show glossary field   |
-| `DECISIONS_APPLY`                  | `1`                                         | Apply stored human verdicts during repair             |
-| `LOGPROB_MIN`                      | `-0.4`                                      | Below this average logprob, a line is a repair target |
-| `NSP_MAX`                          | `0.5`                                       | Above this no-speech probability, a line is skipped   |
-| `LEN_RATIO_MIN` / `LEN_RATIO_MAX`  | `0.6` / `1.5`                               | Accepted length change                                |
-| `MAX_REF_BORROW`                   | `3`                                         | Words a repair may take from the reference            |
-| `REPAIR_PHONETIC_MIN`              | `0.75`                                      | Phonetic similarity floor for a name correction       |
-| `REPAIR_TIMEOUT_CONNECT` / `_READ` | `10` / `120`                                | Seconds                                               |
+| Var                                | Default                                     | Meaning                                                                                                                                                                                                                                          |
+| ---------------------------------- | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `REPAIR_MODEL`                     | `qwen3-4b-instruct`                         | Repair model                                                                                                                                                                                                                                     |
+| `REPAIR_BACKEND`                   | `llamacpp`                                  | `llamacpp` or `ollama`                                                                                                                                                                                                                           |
+| `REPAIR_LLAMACPP_URL`              | `http://127.0.0.1:8090/v1/chat/completions` | llama.cpp chat endpoint. The server behind it **must** be started with `--jinja`, or `chat_template_kwargs.enable_thinking=false` is silently ignored and a thinking-capable model burns its whole budget on reasoning and returns empty content |
+| `OLLAMA_URL`                       | `http://127.0.0.1:11434/api/generate`       | Ollama endpoint                                                                                                                                                                                                                                  |
+| `REPAIR_MODEL_SECONDARY`           | _(same as primary)_                         | Second-opinion model for name changes                                                                                                                                                                                                            |
+| `REPAIR_UNANCHORED`                | _(unset — closed)_                          | Global override; prefer the per-show glossary field                                                                                                                                                                                              |
+| `DECISIONS_APPLY`                  | `1`                                         | Apply stored human verdicts during repair                                                                                                                                                                                                        |
+| `LOGPROB_MIN`                      | `-0.4`                                      | Below this average logprob, a line is a repair target                                                                                                                                                                                            |
+| `NSP_MAX`                          | `0.5`                                       | Above this no-speech probability, a line is skipped                                                                                                                                                                                              |
+| `LEN_RATIO_MIN` / `LEN_RATIO_MAX`  | `0.6` / `1.5`                               | Accepted length change                                                                                                                                                                                                                           |
+| `MAX_REF_BORROW`                   | `3`                                         | Words a repair may take from the reference                                                                                                                                                                                                       |
+| `REPAIR_PHONETIC_MIN`              | `0.75`                                      | Phonetic similarity floor for a name correction                                                                                                                                                                                                  |
+| `REPAIR_TIMEOUT_CONNECT` / `_READ` | `10` / `120`                                | Seconds                                                                                                                                                                                                                                          |
 
 ### Punctuation restore
 
@@ -180,13 +180,14 @@ Per **show** rather than per episode: `.lastrun.json` and the glossary's
 
 ### Loop cadence
 
-| Var                                        | Default      | Meaning                                  |
-| ------------------------------------------ | ------------ | ---------------------------------------- |
-| `MERGE_INTERVAL`                           | `600`        | Seconds between merge passes             |
-| `RESCAN_INTERVAL`                          | `21600`      | Idle seconds after a full generate sweep |
-| `ACQUIRE_TIMEOUT`                          | `1800`       | Seconds                                  |
-| `VERIFY_TIMEOUT`                           | `1200`       | Seconds                                  |
-| `LLM_TIMEOUT_CONNECT` / `LLM_TIMEOUT_READ` | `10` / `120` | Seconds                                  |
+| Var                                        | Default            | Meaning                                                                                                                                         |
+| ------------------------------------------ | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `MERGE_INTERVAL`                           | `600`              | Seconds between merge passes                                                                                                                    |
+| `MERGE_WINDOW`                             | _(empty — always)_ | Hours a merge sweep may run, `HH:MM-HH:MM`. May cross midnight. The end is exclusive. Set it when the repair backend is only up part of the day |
+| `RESCAN_INTERVAL`                          | `21600`            | Idle seconds after a full generate sweep                                                                                                        |
+| `ACQUIRE_TIMEOUT`                          | `1800`             | Seconds                                                                                                                                         |
+| `VERIFY_TIMEOUT`                           | `1200`             | Seconds                                                                                                                                         |
+| `LLM_TIMEOUT_CONNECT` / `LLM_TIMEOUT_READ` | `10` / `120`       | Seconds                                                                                                                                         |
 
 ---
 

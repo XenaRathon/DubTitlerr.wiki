@@ -1,7 +1,7 @@
 # How-to guides
 
 Recipes. Each solves a single problem and assumes a working install — if you do not have
-one, start with [Your first show](Your-First-Show).
+one, start with [Your first show](Your-First-Show.md).
 
 ---
 
@@ -39,7 +39,7 @@ them.
 
 **Know the trade.** Glossary-only repair can fabricate names — measured turning `Oimo` into
 `Zoro`. Review the results rather than turning this on and walking away. Reasoning:
-[Why it works this way](Why-It-Works-This-Way#anchored-and-unanchored-repair).
+[Why it works this way](Why-It-Works-This-Way.md#anchored-and-unanchored-repair).
 
 There is also a global `REPAIR_UNANCHORED` variable. **Do not use it.** It is recorded in no
 committed file, which is precisely how a season's corrections were once silently reverted to
@@ -147,17 +147,58 @@ Empty by default: an install that has not opted in behaves exactly as before.
 
 ---
 
+## Fix a repair stage that silently does nothing
+
+**Problem:** the pipeline runs, the log shows repair targets, and every line comes back
+unchanged. No errors.
+
+**Check the model is actually replying:**
+
+```sh
+curl -s http://127.0.0.1:8090/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"messages":[{"role":"user","content":"Reply with the word ok"}],"max_tokens":8}' \
+  | python3 -m json.tool
+```
+
+Look at `choices[0].message`. Two failures look identical from the pipeline's side:
+
+| What you see                              | Cause                                   | Fix                                                                    |
+| ----------------------------------------- | --------------------------------------- | ---------------------------------------------------------------------- |
+| `content` empty, `reasoning_content` full | The model is thinking and never answers | `--jinja` **and** `--chat-template-kwargs '{"enable_thinking":false}'` |
+| `content` empty, nothing else             | The chat template was never applied     | `--jinja`                                                              |
+
+**`--jinja` is required** for `chat_template_kwargs` (specifically `enable_thinking:false`,
+which `repair.py` always sends) to take effect at all. Without it the server loads, answers
+`/health` with `200`, and a thinking-capable model — `qwen3-4b-instruct`, the default,
+included — spends its whole budget on reasoning and returns empty content forever.
+
+Do not use `/health` as a readiness check. It reports `200` while weights are still
+loading. Ask for a real completion instead, as above.
+
+---
+
 ## Choose a quantisation for your card
 
 **Problem:** you want Whisper and the repair model resident at once on one card.
 
-Measured: `nanbeige4.2-3b` at **Q8_0** is **4.43 GB** of weights at 16k context. On a 6 GB
-card that leaves roughly 1.4 GB — **not enough for Whisper alongside it.**
+This project runs **Q6_K**. On-disk weights, measured 2026-09-02:
+
+| Quantisation | Size on disk |
+| ------------ | ------------ |
+| `Q8_0`       | 4.0 GB       |
+| **`Q6_K`**   | **3.1 GB**   |
+| `Q5_K_M`     | 2.7 GB       |
+| `Q4_K_M`     | 2.4 GB       |
+
+On a 6 GB card, Q8_0 leaves roughly 2 GB — tight alongside Whisper, and not necessarily
+enough depending on your Whisper model and compute type. Q6_K buys back most of a
+gigabyte, which is why it is the one this project settled on.
 
 Options, cheapest first:
 
-1. **A smaller quantisation.** Q4_K_M or Q5_K_M plausibly leave room. The quality cost is
-   being measured; this page carries the table when it lands.
+1. **A smaller quantisation.** Q5_K_M or Q4_K_M go further still. The quality cost below
+   Q6_K is not measured here; the table above is sizes, not quality.
 2. **Two cards.** Whisper on one, the repair model on the other. Nothing assumes they share
    a device — the repair stage talks to an HTTP endpoint.
 3. **Sequential.** Run the transcription sweep and the merge sweep at different times, one

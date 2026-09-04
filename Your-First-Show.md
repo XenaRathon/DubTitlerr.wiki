@@ -9,7 +9,7 @@ episode takes roughly 5–15 minutes to transcribe depending on your card.
 
 > This is a beta. One Pace is the only configuration that has been validated end to end.
 > Other shows work, and are also where the bugs are. See
-> [Why it works this way](Why-It-Works-This-Way#why-one-pace-is-the-only-supported-configuration).
+> [Why it works this way](Why-It-Works-This-Way.md#why-one-pace-is-the-only-supported-configuration).
 
 ---
 
@@ -18,7 +18,7 @@ episode takes roughly 5–15 minutes to transcribe depending on your card.
 You need:
 
 1. **An NVIDIA card with CUDA.** 6 GB is enough if the language model lives elsewhere; see
-   [How-to guides](How-To-Guides#choose-a-quantisation-for-your-card).
+   [How-to guides](How-To-Guides.md#choose-a-quantisation-for-your-card).
 2. **Docker**, with the NVIDIA container runtime working. Check it:
    ```sh
    docker run --rm --gpus all nvidia/cuda:12.4.0-base-ubuntu22.04 nvidia-smi
@@ -36,16 +36,32 @@ The pipeline calls an **OpenAI-compatible chat-completions endpoint**. Anything 
 that protocol works; the validated setup is [llama.cpp](https://github.com/ggml-org/llama.cpp)
 serving a GGUF.
 
-The default model is **`nanbeige4.2-3b`**. Pick a quantisation that fits the VRAM you have
-left after Whisper — see [How-to guides](How-To-Guides#choose-a-quantisation-for-your-card).
+The default model is **`qwen3-4b-instruct`**. Pick a quantisation that fits the VRAM you
+have left after Whisper — see [How-to guides](How-To-Guides.md#choose-a-quantisation-for-your-card).
 
 ```sh
 llama-server \
-  -m /path/to/nanbeige4.2-3b-Q8_0.gguf \
-  -c 16384 \
+  -m /path/to/qwen3-4b-instruct-Q6_K.gguf \
+  -c 16384 --jinja \
   --host 0.0.0.0 --port 8090 \
-  --alias nanbeige4.2-3b
+  --alias qwen3-4b-instruct
 ```
+
+`Q6_K` is what this project runs. There is no `--chat-template-kwargs
+'{"enable_thinking":false}'` here: that flag exists to stop a *thinking* model emitting
+`<think>` blocks, and `qwen3-4b-instruct` has no thinking mode to disable. Verified
+2026-09-02 — the instruct model returns clean completions without it. If you swap in
+`qwen3-4b` or `qwen3.5-*`, which do think, add the flag back.
+
+> **`--jinja` is required.** Without it, `chat_template_kwargs` is silently ignored — the
+> server starts, reports healthy, and a thinking-capable model spends its whole token budget
+> on reasoning and returns an **empty reply**, which the pipeline treats as "no repair" and
+> tells you nothing. Measured (`repair.py`'s `llm_llamacpp`): empty after 114s at
+> `max_tokens=512` with thinking on; correct output in 4.3s with it off.
+>
+> `--chat-template-kwargs '{"enable_thinking":false}'` is what turns thinking off, and it
+> only takes effect with `--jinja` — the flag applies the model's own chat template, which is
+> where `enable_thinking` is read.
 
 **Check it is really ready.** A freshly started server answers `/health` with `200` while it
 is still loading weights, then fails the first real request. Ask it something instead:
@@ -53,7 +69,7 @@ is still loading weights, then fails the first real request. Ask it something in
 ```sh
 curl -s http://127.0.0.1:8090/v1/chat/completions \
   -H 'Content-Type: application/json' \
-  -d '{"model":"nanbeige4.2-3b","messages":[{"role":"user","content":"hi"}],"max_tokens":4}'
+  -d '{"model":"qwen3-4b-instruct","messages":[{"role":"user","content":"hi"}],"max_tokens":4}'
 ```
 
 When that returns JSON with a message in it, the model is loaded.
@@ -104,7 +120,7 @@ services:
 
       # --- repair model, from step 1 ---
       REPAIR_BACKEND: llamacpp
-      REPAIR_MODEL: nanbeige4.2-3b
+      REPAIR_MODEL: qwen3-4b-instruct
       REPAIR_LLAMACPP_URL: http://host.docker.internal:8090/v1/chat/completions
 
       # --- ownership of what it writes ---
@@ -212,8 +228,8 @@ Your corrections are in the track.
 ## Where to go next
 
 - Your copies have no English subtitles for the Japanese audio? →
-  [Turn on unanchored repair](How-To-Guides#turn-on-unanchored-repair-for-a-dub-only-show)
+  [Turn on unanchored repair](How-To-Guides.md#turn-on-unanchored-repair-for-a-dub-only-show)
 - Want the whole library, in watch order? →
-  [Queue a library](How-To-Guides#queue-a-whole-library-in-watch-order)
+  [Queue a library](How-To-Guides.md#queue-a-whole-library-in-watch-order)
 - Something looks wrong and you want to know whether it is meant to →
-  [Why it works this way](Why-It-Works-This-Way)
+  [Why it works this way](Why-It-Works-This-Way.md)
