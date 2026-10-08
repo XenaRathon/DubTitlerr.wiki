@@ -11,7 +11,7 @@ default differs between modules, that is stated rather than smoothed over.
 
 **Image:** `ghcr.io/xenarathon/dubtitlerr`
 
-**Tags:** the git tag of a release (`v0.1.0-beta`), plus `latest` pointing at the most recent
+**Tags:** the git tag of a release (for example `v0.2.2`), plus `latest` pointing at the most recent
 release. `latest` never tracks `main`.
 
 **Entrypoint:** `container_run.sh`, which starts three loops in one container:
@@ -28,6 +28,20 @@ release. `latest` never tracks `main`.
 **Stage order within `merge_pass.sh`:** `repair.py` → `dub_signs_merge.py` → `mux.py` →
 `plex_refresh.py`
 
+A failed repair or signs stage skips mux for that episode. The episode is retried on the next
+pass. See [Stage outcomes](#stage-outcomes).
+
+**Stopping:** the entrypoint traps SIGTERM and SIGINT and does not forward them to the work. It
+creates the stop flag file (`STOP_FLAG`, default `/tmp/dubtitlerr.stop`) and prints
+`soft stop requested`. While the flag exists, no loop starts a new show, episode, glossary step
+or mux. The unit already running finishes, then the container prints `soft stop complete` and
+exits 0. The flag is deleted at startup, so a stopped container that you start again runs
+normally. `docker stop` sends SIGKILL once its `-t` grace period is over (10 seconds by
+default), so set `-t` above your longest single unit of work. Inside the glossary steps,
+`mine_glossary.py`, `glossary_acquire.py` and `glossary_verify.py` also check the flag between
+episodes, terms and escalation pairs. Releases up to 0.2.2 check it only before a glossary step
+starts, so an acquire step runs to its end or to `ACQUIRE_TIMEOUT`.
+
 The container runs as **root**, so `generate.py` can chown into the media tree.
 
 ---
@@ -43,7 +57,10 @@ All are written beside the video, sharing its basename.
 | `.dubtitles.conf.json`           | `generate.py`, `repair.py`                    | `repair.py`, `glossary_acquire.py`, `mux.py` | Per-cue `avg_logprob` and `no_speech_prob`                                    |
 | `.dubtitles.words.json`          | `generate.py`                                 | `generate.py`                                | Per-word confidences and audio duration; lets a text-tier re-run skip the GPU |
 | `.dubtitles.done`                | `common.py`, `mux.py`                         | `generate.py`, `mux.py`                      | Completion stamp: muxed size, mtime, tier versions                            |
-| `.dubtitles.fail`                | `generate.py`                                 | `generate.py`                                | Poison marker after a hard crash. Delete it to retry                          |
+| `.dubtitles.fail`                | `generate.py`                                 | `generate.py`                                | Poison marker after a hard crash. Delete it to retry. Stopping the container no longer leaves one (0.2.2 and later) |
+| `.dubtitles.stages.json`         | `repair.py`, `dub_signs_merge.py`, `mux.py`, `merge_pass.sh` | `merge_pass.sh`, `mux.py`     | One outcome per stage (repair, signs, mux). See [Stage outcomes](#stage-outcomes) |
+| `.dubtitles.mux-recovery`        | `mux.py`                                      | `mux.py`, the `deploy/` close unit           | Written when a failed cross-device copy may have damaged the episode. While it exists, mux refuses that episode |
+| `.muxtmp.mkv.recovered`          | `mux.py`                                      | you                                          | The complete muxed file that failed copy kept. The marker names its path      |
 | `.dubtitles.crash.json`          | `generate.py`                                 | —                                            | Exception type, message and time from that crash                              |
 | `.dubtitles.qc.json`             | `generate.py`                                 | `mux.py`                                     | Counters, cps quantiles, layout violations                                    |
 | `.dubtitles.repair.csv`          | `repair.py`                                   | —                                            | Audit trail: original, repaired, reference, latency                           |
@@ -56,6 +73,33 @@ A `.stale` suffix is appended to prior-version output during a version upgrade, 
 
 Per **show** rather than per episode: `.lastrun.json` and the glossary's
 `.acquire-cache.json`.
+
+---
+
+## Stage outcomes
+
+`<stem>.dubtitles.stages.json` holds one record per stage (`repair`, `signs`, `mux`). Each
+record has an `outcome` and a `detail`. For example, an episode that mux refused because of a
+recovery marker has this mux record (the other stages are left out):
+
+```json
+{"mux": {"outcome": "crashed", "detail": "recovery-pending"}}
+```
+
+A stage writes its record when it returns. `merge_pass.sh` clears a stage's record before it
+runs that stage again, so an old failure never stands in for a new result. A run that dies
+mid-stage leaves a `crashed` record.
+
+| Outcome                                                                                                                     | Counts as | Meaning                                                                                                              |
+| --------------------------------------------------------------------------------------------------------------------------- | --------- | -------------------------------------------------------------------------------------------------------------------- |
+| `ok`                                                                                                                        | passed    | The stage finished                                                                                                   |
+| `no-video`                                                                                                                  | passed    | There is no media file for the stem                                                                                  |
+| `no-reference`                                                                                                              | passed    | Older records only. Nothing writes it any more                                                                       |
+| `refused`                                                                                                                   | failed    | Repair declined to overwrite repairs that already shipped. The `.srt` on disk is raw speech recognition              |
+| `crashed`, `timeout`, `unwritable`, `llm-empty`, `backend-unreachable`, `extract-error`, `build-error` | failed    | The stage failed for the reason in its name                                                                          |
+
+A failed outcome blocks mux for that episode. The merge pass prints a `skip mux:` line for each
+episode it holds back and reports `MERGE PASS INCOMPLETE` at the end.
 
 ---
 
@@ -92,25 +136,25 @@ Per **show** rather than per episode: `.lastrun.json` and the glossary's
 | `SKIP_IF_SRT`                        | `1`              | Skip an episode that already has a dubtitle sidecar                                            |
 | `SHOW_NAME`                          | _(empty)_        | Override the show name derived from the path                                                   |
 | `GLOSSARY_FILE`                      | _(empty)_        | Override the glossary resolved from the show                                                   |
-| `FFMPEG_TIMEOUT` / `FFPROBE_TIMEOUT` | `600` / `60`     | Seconds                                                                                        |
+| `FFMPEG_TIMEOUT` / `FFPROBE_TIMEOUT` | `1800` / `60`    | Seconds                                                                                        |
 
 ### Repair
 
-| Var                                | Default                                     | Meaning                                                                                                                                                                                                                                          |
-| ---------------------------------- | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `REPAIR_MODEL`                     | `qwen3-4b-instruct`                         | Repair model                                                                                                                                                                                                                                     |
-| `REPAIR_BACKEND`                   | `llamacpp`                                  | `llamacpp` or `ollama`                                                                                                                                                                                                                           |
-| `REPAIR_LLAMACPP_URL`              | `http://127.0.0.1:8090/v1/chat/completions` | llama.cpp chat endpoint. The server behind it **must** be started with `--jinja`, or `chat_template_kwargs.enable_thinking=false` is silently ignored and a thinking-capable model burns its whole budget on reasoning and returns empty content |
-| `OLLAMA_URL`                       | `http://127.0.0.1:11434/api/generate`       | Ollama endpoint                                                                                                                                                                                                                                  |
-| `REPAIR_MODEL_SECONDARY`           | _(same as primary)_                         | Second-opinion model for name changes                                                                                                                                                                                                            |
-| `REPAIR_UNANCHORED`                | _(unset — closed)_                          | Global override; prefer the per-show glossary field                                                                                                                                                                                              |
-| `DECISIONS_APPLY`                  | `1`                                         | Apply stored human verdicts during repair                                                                                                                                                                                                        |
-| `LOGPROB_MIN`                      | `-0.4`                                      | Below this average logprob, a line is a repair target                                                                                                                                                                                            |
-| `NSP_MAX`                          | `0.5`                                       | Above this no-speech probability, a line is skipped                                                                                                                                                                                              |
-| `LEN_RATIO_MIN` / `LEN_RATIO_MAX`  | `0.6` / `1.5`                               | Accepted length change                                                                                                                                                                                                                           |
-| `MAX_REF_BORROW`                   | `3`                                         | Words a repair may take from the reference                                                                                                                                                                                                       |
-| `REPAIR_PHONETIC_MIN`              | `0.75`                                      | Phonetic similarity floor for a name correction                                                                                                                                                                                                  |
-| `REPAIR_TIMEOUT_CONNECT` / `_READ` | `10` / `120`                                | Seconds                                                                                                                                                                                                                                          |
+| Var                                | Default                                            | Meaning                                                                                                                                                                                                                                          |
+| ---------------------------------- | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `REPAIR_MODEL`                     | `qwen3-4b-instruct`                                | Repair model                                                                                                                                                                                                                                     |
+| `REPAIR_BACKEND`                   | `llamacpp`                                         | `llamacpp` or `ollama`                                                                                                                                                                                                                           |
+| `REPAIR_LLAMACPP_URL`              | `http://127.0.0.1:8090/v1/chat/completions`        | llama.cpp chat endpoint. The server behind it **must** be started with `--jinja`, or `chat_template_kwargs.enable_thinking=false` is silently ignored and a thinking-capable model burns its whole budget on reasoning and returns empty content |
+| `OLLAMA_URL`                       | `http://127.0.0.1:11434/api/generate`              | Ollama endpoint                                                                                                                                                                                                                                  |
+| `REPAIR_MODEL_SECONDARY`           | _(same as primary)_                                | Second-opinion model for name changes                                                                                                                                                                                                            |
+| `REPAIR_UNANCHORED`                | `1` (deployed 2026-09-06 on the reference install) | Global override; per-show glossary field preferred for new installs — see How-To-Guides.md                                                                                                                                                       |
+| `DECISIONS_APPLY`                  | `1`                                                | Apply stored human verdicts during repair                                                                                                                                                                                                        |
+| `LOGPROB_MIN`                      | `-0.4`                                             | Below this average logprob, a line is a repair target                                                                                                                                                                                            |
+| `NSP_MAX`                          | `0.5`                                              | Above this no-speech probability, a line is skipped                                                                                                                                                                                              |
+| `LEN_RATIO_MIN` / `LEN_RATIO_MAX`  | `0.6` / `1.5`                                      | Accepted length change                                                                                                                                                                                                                           |
+| `MAX_REF_BORROW`                   | `3`                                                | Words a repair may take from the reference                                                                                                                                                                                                       |
+| `REPAIR_PHONETIC_MIN`              | `0.75`                                             | Phonetic similarity floor for a name correction                                                                                                                                                                                                  |
+| `REPAIR_TIMEOUT_CONNECT` / `_READ` | `10` / `120`                                       | Seconds                                                                                                                                                                                                                                          |
 
 ### Punctuation restore
 
@@ -162,21 +206,29 @@ Per **show** rather than per episode: `.lastrun.json` and the glossary's
 | `REVIEW_PORT`           | `8842`                           | Listen port                                        |
 | `REVIEW_BIND`           | `0.0.0.0`                        | Listen address                                     |
 | `REVIEW_TOKEN`          | _(unset — a token is generated)_ | See **Authentication** below                       |
+| `REVIEW_AUTH`           | _(unset)_                        | Set to `off` to disable auth entirely — see Auth   |
 | `REVIEW_MAX_CONCURRENT` | `16`                             | Concurrent request cap                             |
 | `REVIEW_STEMS_TTL`      | `30`                             | Seconds an episode listing is cached               |
 | `REVIEW_RESTART`        | `15`                             | Seconds before restarting the server after an exit |
 
 ### Ordering and watch queue
 
-| Var                                        | Default                     | Meaning                                 |
-| ------------------------------------------ | --------------------------- | --------------------------------------- |
-| `SEASON_START`                             | `0`                         | Global watch-order start season         |
-| `SEASON_PRIORITY_FILE`                     | _(unset)_                   | Per-show start seasons                  |
-| `WATCH_QUEUE_WINDOW_DAYS`                  | _(unset — step skipped)_    | Days of watch history to consider       |
-| `WATCH_QUEUE_PIN`                          | _(unset)_                   | Restrict the watch queue to named shows |
-| `WATCHSTATE_URL` / `WATCHSTATE_API_KEY`    | _(empty)_                   | WatchState source                       |
-| `PLEX_URL` / `PLEX_TOKEN` / `PLEX_SECTION` | _(empty)_ / _(empty)_ / `7` | Plex refresh and watch source           |
-| `PLEX_PATH`                                | _(empty)_                   | Path prefix Plex sees, if it differs    |
+| Var                                        | Default                     | Meaning                                      |
+| ------------------------------------------ | --------------------------- | -------------------------------------------- |
+| `SEASON_START`                             | `0`                         | Global watch-order start season              |
+| `SEASON_PRIORITY_FILE`                     | _(unset)_                   | Per-show start seasons                       |
+| `WATCH_QUEUE_WINDOW_DAYS`                  | _(unset — step skipped)_    | Days of watch history to consider            |
+| `WATCH_QUEUE_PIN`                          | _(unset)_                   | Always queue this show first, watched or not |
+| `WATCHSTATE_URL` / `WATCHSTATE_API_KEY`    | _(empty)_                   | WatchState source                            |
+| `PLEX_URL` / `PLEX_TOKEN` / `PLEX_SECTION` | _(empty)_ / _(empty)_ / `7` | Plex refresh and watch source                |
+| `PLEX_PATH`                                | _(empty)_                   | Path prefix Plex sees, if it differs         |
+
+**How a watched show finds its folder:** by the show's TVDB id first — WatchState's
+`parent.guid_tvdb`, or the `tvdb://` Guid on the Plex show — against the `{tvdb-N}` in the
+folder name. Without an id it falls back to the title: exact, then with the `(YYYY)` kept,
+then with it stripped, then case/punctuation-insensitive. A title two folders share (e.g.
+`JoJo's Bizarre Adventure` for both the 1993 and 2012 series) is reported as unmatched, never
+guessed — so name your folders `Title (YYYY) {tvdb-N}` and the id settles it.
 
 ### Loop cadence
 
@@ -184,6 +236,7 @@ Per **show** rather than per episode: `.lastrun.json` and the glossary's
 | ------------------------------------------ | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------- |
 | `MERGE_INTERVAL`                           | `600`              | Seconds between merge passes                                                                                                                    |
 | `MERGE_WINDOW`                             | _(empty — always)_ | Hours a merge sweep may run, `HH:MM-HH:MM`. May cross midnight. The end is exclusive. Set it when the repair backend is only up part of the day |
+| `STOP_FLAG`                                | `/tmp/dubtitlerr.stop` | File the entrypoint creates on SIGTERM or SIGINT. While it exists, loops stop starting work. Deleted at startup. Unset (manual runs), nothing ever stops |
 | `RESCAN_INTERVAL`                          | `21600`            | Idle seconds after a full generate sweep                                                                                                        |
 | `ACQUIRE_TIMEOUT`                          | `1800`             | Seconds                                                                                                                                         |
 | `VERIFY_TIMEOUT`                           | `1200`             | Seconds                                                                                                                                         |
@@ -277,11 +330,12 @@ Started by `container_run.sh`; takes no command-line arguments. Port comes from
 
 The token is presented in an `X-Review-Token` header.
 
-| `REVIEW_TOKEN`          | Behaviour                                                               |
-| ----------------------- | ----------------------------------------------------------------------- |
-| Unset                   | A token is **generated**, persisted `0600`, and printed to the log once |
-| Set to a value          | That value is the token                                                 |
-| Set to the empty string | **Auth disabled.** Only an explicit empty value does this               |
+| `REVIEW_TOKEN` / `REVIEW_AUTH` | Behaviour                                                                     |
+| ------------------------------ | ----------------------------------------------------------------------------- |
+| `REVIEW_TOKEN` unset           | A token is **generated**, persisted `0600`, and printed once                  |
+| `REVIEW_TOKEN` set to a value  | That value is the token                                                       |
+| `REVIEW_TOKEN` set to empty    | Treated exactly like unset — a token is still generated                       |
+| `REVIEW_AUTH=off`              | **Auth disabled.** The only way to disable auth, regardless of `REVIEW_TOKEN` |
 
 **Write routes require the token. Read routes never do.** The server runs in a root-owned
 process tree and its write routes rewrite subtitles and force re-muxes, so do not expose it
