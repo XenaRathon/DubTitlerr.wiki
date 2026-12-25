@@ -11,7 +11,7 @@ default differs between modules, that is stated rather than smoothed over.
 
 **Image:** `ghcr.io/xenarathon/dubtitlerr`
 
-**Tags:** the git tag of a release (for example `v0.4.8`), plus `latest` pointing at the most recent
+**Tags:** the git tag of a release (for example `v0.5.0`), plus `latest` pointing at the most recent
 release. `latest` never tracks `main`.
 
 **Entrypoint:** `container_run.sh`, which starts three loops in one container:
@@ -77,6 +77,18 @@ Two status files are not per episode: `run-status-gen.json` and `run-status-merg
 
 A `.stale` suffix is appended to prior-version output during a version upgrade, e.g.
 `.eng.dubtitles.srt.stale`. The `.dubtitles.done` stamp is the only already-done signal: an embedded Dubtitles track alone does not count, so episodes muxed before stamps existed regenerate on the first sweep. Run `scripts/migrate_write_v1_stamps.py` first (dry run by default, `--apply` to write); it writes sidecar stamps only, never touches media, and never overwrites an existing stamp.
+
+## State store
+
+`state_store.py` (not yet imported by the pipeline) is the SQLite episode-state store for
+[#255](https://github.com/XenaRathon/DubTitlerr/issues/255), a fresh stdlib reimplementation
+credited to SaxxyToo/DubTitlerr (GPL-3.0). It lives at `STATE_DB` (default `$CONFIG_DIR/state.db`)
+and refuses a network or FUSE filesystem, a corrupt database, or an unknown schema version with an
+error naming `STATE_DB`. Keys are canonical NFC POSIX paths relative to the library root (no
+absolute paths or `..`). Schema version 1 holds `episodes`, `artifacts` (the twelve sidecar kinds,
+each in a `live` or `parked` slot), `unresolved`, `spend_entries` and `episode_leases`. The CLI
+skeleton provides `init` and `backup DEST` (both take `--db`); nothing in the pipeline reads or
+writes the store yet, so sidecar files and all existing behaviour stay unchanged.
 
 Per **show** rather than per episode: `.lastrun.json` and the glossary's
 `.acquire-cache.json`.
@@ -185,34 +197,36 @@ A bad `OUTPUT_MODE`, `MUX_BACKUP_DAYS` or `MUX_BACKUP_MIN_FREE_PCT` is fatal bef
 
 ### Transcription
 
-| Var                                  | Default          | Meaning                                                                                                                                                                                                        |
-| ------------------------------------ | ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `WHISPER_MODEL`                      | `large-v3-turbo` | Whisper model. `large-v3` scores higher; see [Choosing an ASR model](Choosing-an-ASR-Model.md)                                                                                                                 |
-| `COMPUTE_TYPE`                       | `int8`           | Precision. On Pascal cards `float16` does not load at all — this is not a quality knob there                                                                                                                   |
-| `WHISPER_BEAM_SIZE`                  | `7`              | Beam width                                                                                                                                                                                                     |
-| `REQUIRE_ENG`                        | `1`              | Skip episodes with no English audio track                                                                                                                                                                      |
-| `SKIP_IF_SRT`                        | `1`              | Skip an episode that already has a dubtitle sidecar                                                                                                                                                            |
-| `SHOW_NAME`                          | _(empty)_        | Override the show name derived from the path                                                                                                                                                                   |
-| `GLOSSARY_FILE`                      | _(empty)_        | Override the glossary resolved from the show                                                                                                                                                                   |
-| `FFMPEG_TIMEOUT` / `FFPROBE_TIMEOUT` | `1800` / `60`    | Seconds                                                                                                                                                                                                        |
-| `FFMPEG_SSH`                         | `0`              | `1` opts into running ffmpeg on the media host over SSH for mapped paths                                                                                                                                       |
-| `FFMPEG_SSH_MAP`                     | _(unset)_        | comma-separated `local=host:remote` mappings; longest prefix wins                                                                                                                                              |
-| `FFMPEG_SSH_HOST`                    | _(unset)_        | ssh host for paths under `FFMPEG_SSH_LOCAL_PREFIX`                                                                                                                                                             |
-| `FFMPEG_SSH_LOCAL_PREFIX`            | `/`              | local path prefix mapped to `FFMPEG_SSH_REMOTE_PREFIX` on `FFMPEG_SSH_HOST`                                                                                                                                    |
-| `FFMPEG_SSH_REMOTE_PREFIX`           | `/`              | remote path prefix paired with `FFMPEG_SSH_LOCAL_PREFIX`                                                                                                                                                       |
-| `FFMPEG_SSH_CONNECT_TIMEOUT`         | `15`             | ssh `ConnectTimeout` in seconds (1..300)                                                                                                                                                                       |
-| `ASR_BACKEND`                        | _(unset)_        | `audiocpp`/`audio.cpp`/`cohere`: experimental audio.cpp backend; a registered hosted provider's name selects it (none ships); unset, `faster-whisper` or `whisper`: faster-whisper. Any other value is refused |
-| `ASR_PROVIDER_TEST_CLIP`             | _(unset)_        | Path to a short speech clip; required when `ASR_BACKEND` names a hosted provider. The provider must return word timestamps for it before any episode audio is sent                                             |
-| `ASR_API_KEY_ENV`                    | _(unset)_        | Name of the environment variable that holds the hosted provider's API key (the name, never the key)                                                                                                            |
-| `AUDIOCPP_MODEL`                     | _(default path)_ | GGUF model path for `ASR_BACKEND=audiocpp`; default is `MODEL_DIR/cohere-transcribe-2.gguf`                                                                                                                    |
-| `AUDIOCPP_CLI_BIN`                   | `audiocpp_cli`   | `audiocpp_cli` binary name or path                                                                                                                                                                             |
-| `AUDIOCPP_FAMILY`                    | `cohere_asr2`    | model family passed to `audiocpp_cli --family`                                                                                                                                                                 |
-| `AUDIOCPP_BACKEND`                   | _(by device)_    | compute backend passed to `audiocpp_cli --backend` (cpu when `ASR_DEVICE=cpu`, else cuda)                                                                                                                      |
-| `AUDIOCPP_SAMPLE_RATE`               | `16000`          | sample rate used to convert word sample offsets to seconds                                                                                                                                                     |
-| `AUDIOCPP_CHUNK_BATCH`               | `8`              | chunks per batch call for long files; `1` disables chunked calls                                                                                                                                               |
-| `AUDIOCPP_BATCH_SIZE`                | `4`              | episodes per batch call; `1` disables episode batching                                                                                                                                                         |
-| `AUDIOCPP_CLI_TIMEOUT`               | `7200`           | seconds one `audiocpp_cli` invocation may take                                                                                                                                                                 |
-| `AUDIOCPP_EXTRA_ARGS`                | _(unset)_        | extra CLI flags, shell-split without running a shell                                                                                                                                                           |
+| Var                                  | Default          | Meaning                                                                                                                                                                                                                                                                                                                     |
+| ------------------------------------ | ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `WHISPER_MODEL`                      | `large-v3-turbo` | Whisper model. `large-v3` scores higher; see [Choosing an ASR model](Choosing-an-ASR-Model.md)                                                                                                                                                                                                                              |
+| `COMPUTE_TYPE`                       | `int8`           | Precision. On Pascal cards `float16` does not load at all — this is not a quality knob there                                                                                                                                                                                                                                |
+| `WHISPER_BEAM_SIZE`                  | `7`              | Beam width                                                                                                                                                                                                                                                                                                                  |
+| `REQUIRE_ENG`                        | `1`              | Skip episodes with no English audio track                                                                                                                                                                                                                                                                                   |
+| `SKIP_IF_SRT`                        | `1`              | Skip an episode that already has a dubtitle sidecar                                                                                                                                                                                                                                                                         |
+| `SHOW_NAME`                          | _(empty)_        | Override the show name derived from the path                                                                                                                                                                                                                                                                                |
+| `GLOSSARY_FILE`                      | _(empty)_        | Override the glossary resolved from the show                                                                                                                                                                                                                                                                                |
+| `FFMPEG_TIMEOUT` / `FFPROBE_TIMEOUT` | `1800` / `60`    | Seconds                                                                                                                                                                                                                                                                                                                     |
+| `FFMPEG_SSH`                         | `0`              | `1` opts into running ffmpeg on the media host over SSH for mapped paths                                                                                                                                                                                                                                                    |
+| `FFMPEG_SSH_MAP`                     | _(unset)_        | comma-separated `local=host:remote` mappings; longest prefix wins                                                                                                                                                                                                                                                           |
+| `FFMPEG_SSH_HOST`                    | _(unset)_        | ssh host for paths under `FFMPEG_SSH_LOCAL_PREFIX`                                                                                                                                                                                                                                                                          |
+| `FFMPEG_SSH_LOCAL_PREFIX`            | `/`              | local path prefix mapped to `FFMPEG_SSH_REMOTE_PREFIX` on `FFMPEG_SSH_HOST`                                                                                                                                                                                                                                                 |
+| `FFMPEG_SSH_REMOTE_PREFIX`           | `/`              | remote path prefix paired with `FFMPEG_SSH_LOCAL_PREFIX`                                                                                                                                                                                                                                                                    |
+| `FFMPEG_SSH_CONNECT_TIMEOUT`         | `15`             | ssh `ConnectTimeout` in seconds (1..300)                                                                                                                                                                                                                                                                                    |
+| `ASR_BACKEND`                        | _(unset)_        | `audiocpp`/`audio.cpp`/`cohere`: experimental audio.cpp backend; `gemini`: hosted Gemini provider (episode audio sent to Google, about $0.07 per 22-minute episode); a registered hosted provider's name selects it (only `gemini` ships); unset, `faster-whisper` or `whisper`: faster-whisper. Any other value is refused |
+| `ASR_PROVIDER_TEST_CLIP`             | _(unset)_        | Path to a short speech clip; required when `ASR_BACKEND` names a hosted provider. The provider must return word timestamps for it before any episode audio is sent                                                                                                                                                          |
+| `ASR_API_KEY_ENV`                    | _(unset)_        | Name of the environment variable that holds the hosted provider's API key (the name, never the key)                                                                                                                                                                                                                         |
+| `ASR_MONTHLY_LIMIT_USD`              | `5.0`            | Monthly spending limit for hosted speech services, in US dollars; `0` turns the limit off. A provider with no known price or a zero estimate is refused while the limit is on                                                                                                                                               |
+| `ASR_FALLBACK_TO_LOCAL`              | `0`              | `1` transcribes with local faster-whisper (`WHISPER_MODEL`, default `large-v3-turbo`) when a hosted service fails; off by default: a failed hosted call writes no subtitle and the log says why                                                                                                                             |
+| `AUDIOCPP_MODEL`                     | _(default path)_ | GGUF model path for `ASR_BACKEND=audiocpp`; default is `MODEL_DIR/cohere-transcribe-2.gguf`                                                                                                                                                                                                                                 |
+| `AUDIOCPP_CLI_BIN`                   | `audiocpp_cli`   | `audiocpp_cli` binary name or path                                                                                                                                                                                                                                                                                          |
+| `AUDIOCPP_FAMILY`                    | `cohere_asr2`    | model family passed to `audiocpp_cli --family`                                                                                                                                                                                                                                                                              |
+| `AUDIOCPP_BACKEND`                   | _(by device)_    | compute backend passed to `audiocpp_cli --backend` (cpu when `ASR_DEVICE=cpu`, else cuda)                                                                                                                                                                                                                                   |
+| `AUDIOCPP_SAMPLE_RATE`               | `16000`          | sample rate used to convert word sample offsets to seconds                                                                                                                                                                                                                                                                  |
+| `AUDIOCPP_CHUNK_BATCH`               | `8`              | chunks per batch call for long files; `1` disables chunked calls                                                                                                                                                                                                                                                            |
+| `AUDIOCPP_BATCH_SIZE`                | `4`              | episodes per batch call; `1` disables episode batching                                                                                                                                                                                                                                                                      |
+| `AUDIOCPP_CLI_TIMEOUT`               | `7200`           | seconds one `audiocpp_cli` invocation may take                                                                                                                                                                                                                                                                              |
+| `AUDIOCPP_EXTRA_ARGS`                | _(unset)_        | extra CLI flags, shell-split without running a shell                                                                                                                                                                                                                                                                        |
 
 `ASR_BACKEND=audiocpp` selects the experimental Cohere Transcribe 2 backend through audio.cpp; it is not the tested default, and the bake-off keeps faster-whisper. Switching the backend or model applies to episodes that still need transcribing (and to cached-words checks), not to episodes with a valid `.dubtitles.done` stamp (the stamp has no model or backend field, as with `WHISPER_MODEL`). To re-transcribe a stamped episode, delete its `.dubtitles.done` stamp and sidecars (see [Redo an episode from scratch](How-To-Guides.md#redo-an-episode-from-scratch)); the next sweep re-transcribes it. A silent chunk or file (empty transcript, no words) yields no words instead of failing the episode, and the log line `audiocpp: silent chunks=N of M` reports the count; a missing result for a request that did have text still fails.
 
@@ -615,6 +629,31 @@ It flags a name in `names` for one of two reasons, and says which: verify gave i
 
 ---
 
+## Subtitle publisher
+
+`tools/export_subtitles.py` (run by `tools/publish_subtitles.sh`) takes each episode's source
+from its `.dubtitles.done` stamp, not from the publisher's own `OUTPUT_MODE`:
+
+- `mode: mux` publishes the merged `.ass` extracted from the video's own `Dubtitles` track
+  plus the dialogue `.srt` rebuilt from `.dubtitles.conf.json`.
+- `mode: sidecar` publishes the delivered sidecar the stamp owns (recorded name, size and
+  mtime). A delivered `.ass` also gets the rebuilt dialogue `.srt`; a delivered `.srt` is
+  published as the `.srt` alone with `files.ass` null. A missing, replaced or foreign sidecar
+  publishes nothing and never falls back to an older embedded track.
+
+A stamp is eligible only when it describes the current video and is current in both build
+tiers; stale stamps (a tier behind, or a video changed since the stamp) and unstamped episodes
+are skipped. A stamp carrying any `origin` field (for example `origin: "shared"` for a subtitle
+downloaded from the public repo) is skipped too and never exported as this install's own work.
+At export time a stamp that is
+missing, unreadable or records an unknown mode also fails closed instead of extracting the
+embedded track; a sidecar is opened without following symlinks and its open file must still
+match the stamp's recorded size and mtime.
+Manifest entries whose published files still exist are retained even when the episode is
+skipped now. Review `status` is recomputed from the decision store even when the subtitle
+bytes did not change (a status-only change updates the manifest entry), and the `source`
+fingerprint includes the delivered sidecar's recorded identity so a correction republishes.
+
 ## Decision store
 
 `$DECISIONS_DIR/<Show folder name>.json`. One store per show, intended to be committed to
@@ -633,10 +672,12 @@ An entry is keyed on the **normalised text pair**, never on episode or line numb
 }
 ```
 
-**Verdicts:** `accept`, `reject`, `correct`, `force`.
+**Verdicts:** `accept`, `reject`, `correct`, `force`, `remove`.
 
 `force` admits a repair the mechanical gate refused. It overrides the judgement checks but
 never the card-fit check, because card timing is immutable.
+
+`remove` (Remove line, new in 0.5.0) is not keyed on the text pair. It is stored under a separate `removals` list in the same file, for one episode and one line occurrence (the same normalised text with a start within 0.25 s), with an optional `reason` (`lyrics`, `unintelligible` or `not_speech`) and `note`. The same text in another episode or at another time keeps its card. A removal that no longer matches exactly one card deletes nothing and reopens the line for review, unless another verdict already settles that text.
 
 **Normalisation for matching:** case and runs of whitespace are folded; the curly apostrophe
 `'` is folded to `'`. **Punctuation is otherwise kept** — it is part of a line's identity.
@@ -667,7 +708,7 @@ Access is controlled by `ROUTE_ROLES`. Every route requires a specific role: `pu
 | POST   | `/api/decide`             | `user`    | Record human verdicts on episode cues                                                                        |
 | GET    | `/api/shared`             | `user`    | Repair pairs occurring across multiple episodes                                                              |
 | POST   | `/api/shared`             | `user`    | Record verdicts on shared lines                                                                              |
-| POST   | `/api/apply`              | `user`    | Rewrite subtitle and drop done stamp for re-mux                                                              |
+| POST   | `/api/apply`              | `user`    | Rewrite subtitle, drop done stamp for re-mux and queue its rebuild                                           |
 | GET    | `/api/requests`           | `user`    | List queued and recent run requests                                                                          |
 | GET    | `/api/schedule`           | `user`    | Read schedule window configuration                                                                           |
 | GET    | `/api/settings`           | `user`    | Read effective settings values                                                                               |
